@@ -1,5 +1,7 @@
 # PushToTalk - 语音输入助手
 
+> **🎉 v2.0.0 纯 Rust 重写版**：新版本已使用 **egui / eframe 纯 Rust 原生界面**完全重写（无 Tauri / React / WebView2），位于 [`native/`](native/) 目录；下载请见 [v2.0.0 Releases](https://github.com/xiong9151/push-2-talk/releases)。旧版 `src/`、`src-tauri/` 仅保留用于对照。
+>
 > **⚠️ 个人改版说明**
 >
 > 本仓库基于 [yyyzl/push-2-talk](https://github.com/yyyzl/push-2-talk) 原版的个人改版，仅按个人需求增删功能。
@@ -82,7 +84,7 @@ PushToTalk 是一个高性能的桌面语音输入工具，集成了大语言模
 
 ### 安装
 
-1. 从 [Releases](https://github.com/yyyzl/push-2-talk/releases) 下载最新版本的安装包
+1. 从 [Releases](https://github.com/xiong9151/push-2-talk/releases) 下载最新版本的安装包
 
 2. 运行 NSIS 安装程序完成安装
 
@@ -715,8 +717,9 @@ MIT License
 
 ## 💬 社区与支持
 
-- **问题反馈**：[GitHub Issues](https://github.com/yyyzl/push-2-talk/issues)
-- **功能建议**：[GitHub Discussions](https://github.com/yyyzl/push-2-talk/discussions)
+- **问题反馈**：[GitHub Issues](https://github.com/xiong9151/push-2-talk/issues)
+- **功能建议**：[GitHub Discussions](https://github.com/xiong9151/push-2-talk/discussions)
+
 
 ---
 
