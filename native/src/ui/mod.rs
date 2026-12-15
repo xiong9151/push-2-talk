@@ -345,12 +345,15 @@ impl PushToTalkApp {
     fn show_overlay(&mut self, ctx: &egui::Context) {
         let visible = self.overlay.is_visible();
         let just_shown = visible && !self.overlay_was_visible;
+        let just_hidden = !visible && self.overlay_was_visible;
         if just_shown {
             self.overlay_pos = Some(self.compute_overlay_pos());
             // 窗口刚显示时 Focus 命令可能早于原生窗口创建完成，连续几帧请求焦点更稳
             self.overlay_focus_frames = 5;
         }
         self.overlay_was_visible = visible;
+        // 注意：builder 始终以隐藏状态创建/更新窗口，显示由绘制完成后的
+        // ViewportCommand::Visible(true) 控制，避免首次显示时先露出一帧带边框的白色原生窗口。
         let mut builder = ViewportBuilder::default()
             .with_title("PushToTalk Overlay")
             .with_inner_size(OVERLAY_SIZE)
@@ -360,7 +363,7 @@ impl PushToTalkApp {
             .with_resizable(false)
             .with_taskbar(false)
             .with_has_shadow(false)
-            .with_visible(visible);
+            .with_visible(false);
         if let Some(pos) = self.overlay_pos {
             builder = builder.with_position(pos);
         }
@@ -373,6 +376,14 @@ impl PushToTalkApp {
             |ui, _class| {
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
                     ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+                }
+                if visible && just_shown {
+                    // 原生窗口在回调前已创建，先在隐藏状态去掉边框/样式，再在绘制后显示
+                    system::strip_floating_window_frame("PushToTalk Overlay");
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Visible(true));
+                    ui.ctx().request_repaint();
+                } else if !visible && just_hidden {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false));
                 }
                 if visible && focus_frames > 0 {
                     // 让浮窗接收 Enter/Esc/Tab 等键盘操作（目标窗口句柄已在热键按下时保存）
@@ -391,7 +402,9 @@ impl PushToTalkApp {
 
     fn show_notification(&mut self, ctx: &egui::Context) {
         let visible = self.notification.is_visible();
-        if visible && !self.notification_was_visible {
+        let just_shown = visible && !self.notification_was_visible;
+        let just_hidden = !visible && self.notification_was_visible;
+        if just_shown {
             self.notification_pos = Some(self.compute_notification_pos());
             self.notification_fix_frames = 5;
         }
@@ -405,7 +418,7 @@ impl PushToTalkApp {
             .with_resizable(false)
             .with_taskbar(false)
             .with_has_shadow(false)
-            .with_visible(visible);
+            .with_visible(false);
         if let Some(pos) = self.notification_pos {
             builder = builder.with_position(pos);
         }
@@ -418,6 +431,13 @@ impl PushToTalkApp {
             |ui, _class| {
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
                     ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+                }
+                if visible && just_shown {
+                    system::strip_floating_window_frame("PushToTalk Notification");
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Visible(true));
+                    ui.ctx().request_repaint();
+                } else if !visible && just_hidden {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false));
                 }
                 if visible && fix_frames > 0 {
                     system::strip_floating_window_frame("PushToTalk Notification");
@@ -434,7 +454,9 @@ impl PushToTalkApp {
 
     fn show_result_panel(&mut self, ctx: &egui::Context) {
         let visible = self.result_panel.is_visible();
-        if visible && !self.result_panel_was_visible {
+        let just_shown = visible && !self.result_panel_was_visible;
+        let just_hidden = !visible && self.result_panel_was_visible;
+        if just_shown {
             self.result_panel_pos = Some(self.compute_result_panel_pos());
             self.result_panel_fix_frames = 5;
         }
@@ -449,7 +471,7 @@ impl PushToTalkApp {
             .with_resizable(true)
             .with_taskbar(false)
             .with_has_shadow(false)
-            .with_visible(visible);
+            .with_visible(false);
         if let Some(pos) = self.result_panel_pos {
             builder = builder.with_position(pos);
         }
@@ -462,6 +484,13 @@ impl PushToTalkApp {
             |ui, _class| {
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
                     ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+                }
+                if visible && just_shown {
+                    system::strip_floating_window_frame("PushToTalk Result");
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Visible(true));
+                    ui.ctx().request_repaint();
+                } else if !visible && just_hidden {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false));
                 }
                 if visible && fix_frames > 0 {
                     system::strip_floating_window_frame("PushToTalk Result");

@@ -425,6 +425,10 @@ pub struct OverlayState {
     results_focus_pending: bool,
     results_scroll: f32,
     retrying: HashSet<usize>,
+    /// 上一次在结果列表里观察到的鼠标位置；用于只在鼠标移动时更新选中行
+    last_pointer_pos: Option<Pos2>,
+    /// 结果列表首次显示时先记录鼠标基准位置，不因列表恰好出现在鼠标下而抢选
+    hover_armed: bool,
 
     transcribing_since: Option<Instant>,
     repaint_boost: u8,
@@ -454,6 +458,8 @@ impl OverlayState {
             results_focus_pending: false,
             results_scroll: 0.0,
             retrying: HashSet::new(),
+            last_pointer_pos: None,
+            hover_armed: false,
             transcribing_since: None,
             repaint_boost: 0,
         }
@@ -490,6 +496,8 @@ impl OverlayState {
         self.results_focus_pending = false;
         self.results_scroll = 0.0;
         self.retrying.clear();
+        self.last_pointer_pos = None;
+        self.hover_armed = false;
         self.transcribing_since = None;
     }
 
@@ -566,6 +574,8 @@ impl OverlayState {
                 self.visible = true;
                 self.results_scroll = 0.0;
                 self.results_focus_pending = true;
+                self.last_pointer_pos = None;
+                self.hover_armed = false;
                 self.transcribing_since = None;
                 self.boost();
             }
@@ -641,6 +651,8 @@ impl OverlayState {
             self.selected_index = 0;
             self.results_focus_pending = true;
             self.results_scroll = 0.0;
+            self.last_pointer_pos = None;
+            self.hover_armed = false;
             self.transcribing_since = None;
         }
         self.visible = true;
@@ -1333,6 +1345,21 @@ impl OverlayState {
         };
 
         let iface_spinner_time = ui.input(|i| i.time);
+        // 仅当鼠标真的移动时才更新选中行；否则鼠标停在某一行上会不断覆盖
+        // 键盘方向键/Tab 刚切换的选中项，导致无法用方向键选择。
+        let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+        let pointer_moved = if !self.hover_armed {
+            self.hover_armed = true;
+            false
+        } else {
+            match (self.last_pointer_pos, pointer_pos) {
+                (Some(prev), Some(cur)) => prev.distance(cur) > 0.5,
+                // 从窗口外移入结果窗视为鼠标移动
+                (None, Some(_)) => true,
+                _ => false,
+            }
+        };
+        self.last_pointer_pos = pointer_pos;
 
         let mut confirm_action: Option<OverlayConfirm> = None;
         let mut retry_action: Option<(usize, String)> = None;
@@ -1354,20 +1381,19 @@ impl OverlayState {
             let done = row.status == "done" && !row.text.trim().is_empty();
             let selected = i == self.selected_index;
             let hovered = partially_visible
-                && ui
-                    .input(|inp| inp.pointer.hover_pos())
-                    .is_some_and(|p| row_rect.contains(p));
+                && pointer_pos.is_some_and(|p| row_rect.contains(p));
+
+            // 鼠标移动到可选项上才改变选中行；鼠标停住时把选择权交还给方向键/Tab
+            if pointer_moved && hovered && done && !self.is_submitting {
+                self.selected_index = i;
+            }
 
             let row_resp = if partially_visible && done && !self.is_submitting {
-                let resp = ui.interact(
+                Some(ui.interact(
                     row_rect,
                     Id::unique(("overlay_result_row", i)),
                     Sense::click(),
-                );
-                if resp.hovered() {
-                    self.selected_index = i;
-                }
-                Some(resp)
+                ))
             } else {
                 None
             };
