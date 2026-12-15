@@ -33,8 +33,9 @@ cargo test --test rewrite_regression      # 22 个重写回归测试
 ```powershell
 cargo build --release --bin push-to-talk
 # 需要安装 NSIS 3 并将 makensis 加入 PATH
+New-Item -ItemType Directory -Force -Path dist | Out-Null
 makensis installer\installer.nsi
-# 输出：dist\PushToTalk-2.0.0-x64-setup.exe
+# 输出：dist\PushToTalk-2.0.0-x64-setup.exe（需 UTF-8 BOM 保存的 installer.nsi）
 ```
 
 卸载时保留 `%APPDATA%\PushToTalk` 下的用户配置、词库、历史与统计。

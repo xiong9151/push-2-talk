@@ -75,6 +75,7 @@ jobs:
         shell: bash
         run: |
           cd native
+          mkdir -p dist
           "/c/Program Files (x86)/NSIS/makensis.exe" installer/installer.nsi
 
       - name: Sign installer and generate latest.json
