@@ -1293,112 +1293,120 @@ impl MainWindowState {
     fn sidebar_ui(&mut self, ui: &mut Ui) {
         let collapsed = self.sidebar_collapsed;
         let current = self.page;
-
-        // Brand
-        ui.add_space(2.0);
-        if collapsed {
-            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-            let tile = egui::Rect::from_center_size(rect.center(), Vec2::splat(34.0));
-            ui.painter().rect_filled(tile, CornerRadius::same(10), CRAIL);
-            ui.painter().text(
-                tile.center(),
-                Align2::CENTER_CENTER,
-                "P",
-                FontId::proportional(17.0),
-                WHITE,
-            );
-            resp.on_hover_text("PushToTalk");
-        } else {
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
-                ui.painter().rect_filled(rect, CornerRadius::same(10), CRAIL);
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    "P",
-                    FontId::proportional(17.0),
-                    WHITE,
-                );
-                ui.vertical(|ui| {
-                    ui.add_space(1.0);
-                    ui.label(RichText::new("PushToTalk").size(15.5).strong().color(INK));
-                    ui.label(RichText::new("语音输入助手").size(10.5).color(FAINT_TEXT));
-                });
-            });
-        }
-        ui.add_space(14.0);
-
         let mut new_page: Option<Page> = None;
         let update_dot = self.update_available();
-
-        if nav_item(ui, Page::Dashboard, current == Page::Dashboard, collapsed, false) {
-            new_page = Some(Page::Dashboard);
-        }
-
-        if !collapsed {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                ui.label(RichText::new("配置中心").size(10.5).strong().color(FAINT_TEXT));
-            });
-            ui.add_space(2.0);
-        } else {
-            ui.add_space(8.0);
-        }
-        for page in [
-            Page::Asr,
-            Page::CustomAsr,
-            Page::Models,
-            Page::Llm,
-            Page::Assistant,
-            Page::Hotkeys,
-            Page::Dictionary,
-        ] {
-            if nav_item(ui, page, current == page, collapsed, false) {
-                new_page = Some(page);
-            }
-        }
-
-        ui.add_space(if collapsed { 8.0 } else { 10.0 });
-        if !collapsed {
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                ui.label(RichText::new("偏好").size(10.5).strong().color(FAINT_TEXT));
-            });
-            ui.add_space(2.0);
-        }
-        for page in [Page::Preferences, Page::Help] {
-            let dot = page == Page::Preferences && update_dot;
-            if nav_item(ui, page, current == page, collapsed, dot) {
-                new_page = Some(page);
-            }
-        }
-
-        ui.add_space(if collapsed { 8.0 } else { 10.0 });
-        if !collapsed {
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                ui.label(RichText::new("记录").size(10.5).strong().color(FAINT_TEXT));
-            });
-            ui.add_space(2.0);
-        }
-        if nav_item(ui, Page::History, current == Page::History, collapsed, false) {
-            new_page = Some(Page::History);
-        }
-
         let mut toggle_collapse = false;
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(4.0);
-            let label = if collapsed { "展开" } else { "‹ 收起侧栏" };
-            let button = egui::Button::new(RichText::new(label).size(12.0).color(MUTED_TEXT))
-                .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::new(1.0, SAND))
-                .corner_radius(CornerRadius::same(8))
-                .min_size(Vec2::new(ui.available_width(), 30.0));
-            if ui.add(button).clicked() {
-                toggle_collapse = true;
-            }
-        });
+
+        // 保留底部“收起侧栏”按钮高度，其余导航放进可滚动区域，
+        // 避免小屏/高缩放时“偏好设置、帮助、历史”被窗口底部裁掉。
+        let nav_max_height = (ui.available_height() - 42.0).max(120.0);
+        ScrollArea::vertical()
+            .id_salt("ptt_sidebar_scroll")
+            .auto_shrink([false, false])
+            .max_height(nav_max_height)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+
+                // Brand
+                ui.add_space(2.0);
+                if collapsed {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                    let tile = egui::Rect::from_center_size(rect.center(), Vec2::splat(34.0));
+                    ui.painter().rect_filled(tile, CornerRadius::same(10), CRAIL);
+                    ui.painter().text(
+                        tile.center(),
+                        Align2::CENTER_CENTER,
+                        "P",
+                        FontId::proportional(17.0),
+                        WHITE,
+                    );
+                    resp.on_hover_text("PushToTalk");
+                } else {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                        ui.painter().rect_filled(rect, CornerRadius::same(10), CRAIL);
+                        ui.painter().text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            "P",
+                            FontId::proportional(17.0),
+                            WHITE,
+                        );
+                        ui.vertical(|ui| {
+                            ui.add_space(1.0);
+                            ui.label(RichText::new("PushToTalk").size(15.5).strong().color(INK));
+                            ui.label(RichText::new("语音输入助手").size(10.5).color(FAINT_TEXT));
+                        });
+                    });
+                }
+                ui.add_space(14.0);
+
+                if nav_item(ui, Page::Dashboard, current == Page::Dashboard, collapsed, false) {
+                    new_page = Some(Page::Dashboard);
+                }
+
+                if !collapsed {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("配置中心").size(10.5).strong().color(FAINT_TEXT));
+                    });
+                    ui.add_space(2.0);
+                } else {
+                    ui.add_space(8.0);
+                }
+                for page in [
+                    Page::Asr,
+                    Page::CustomAsr,
+                    Page::Models,
+                    Page::Llm,
+                    Page::Assistant,
+                    Page::Hotkeys,
+                    Page::Dictionary,
+                ] {
+                    if nav_item(ui, page, current == page, collapsed, false) {
+                        new_page = Some(page);
+                    }
+                }
+
+                ui.add_space(if collapsed { 8.0 } else { 10.0 });
+                if !collapsed {
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("偏好").size(10.5).strong().color(FAINT_TEXT));
+                    });
+                    ui.add_space(2.0);
+                }
+                for page in [Page::Preferences, Page::Help] {
+                    let dot = page == Page::Preferences && update_dot;
+                    if nav_item(ui, page, current == page, collapsed, dot) {
+                        new_page = Some(page);
+                    }
+                }
+
+                ui.add_space(if collapsed { 8.0 } else { 10.0 });
+                if !collapsed {
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("记录").size(10.5).strong().color(FAINT_TEXT));
+                    });
+                    ui.add_space(2.0);
+                }
+                if nav_item(ui, Page::History, current == Page::History, collapsed, false) {
+                    new_page = Some(Page::History);
+                }
+            });
+
+        ui.add_space(4.0);
+        let label = if collapsed { "展开" } else { "‹ 收起侧栏" };
+        let button = egui::Button::new(RichText::new(label).size(12.0).color(MUTED_TEXT))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::new(1.0, SAND))
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(ui.available_width(), 30.0));
+        if ui.add(button).clicked() {
+            toggle_collapse = true;
+        }
 
         if let Some(p) = new_page {
             self.page = p;

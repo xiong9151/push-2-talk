@@ -3411,6 +3411,10 @@ pub fn show_preferences(ui: &mut Ui, core: &Arc<Core>, st: &mut MainWindowState)
         ("light".to_string(), "朱砂"),
         ("dark".to_string(), "墨色"),
     ];
+    let close_action_options = [
+        ("minimize".to_string(), "最小化到托盘"),
+        ("close".to_string(), "直接退出"),
+    ];
 
     widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
@@ -3486,6 +3490,25 @@ pub fn show_preferences(ui: &mut Ui, core: &Arc<Core>, st: &mut MainWindowState)
                 patch_any = true;
             }
         });
+        ui.add_space(8.0);
+
+        widgets::setting_row(
+            ui,
+            "关闭主窗口时",
+            "点击右上角关闭按钮后的行为",
+            |ui| {
+                let mut action = if cfg.close_action.as_deref() == Some("close") {
+                    "close".to_string()
+                } else {
+                    "minimize".to_string()
+                };
+                if widgets::segmented(ui, &mut action, &close_action_options, CRAIL, !lock) {
+                    patch.set_close_action = true;
+                    patch.close_action = Some(action);
+                    patch_any = true;
+                }
+            },
+        );
         ui.add_space(8.0);
 
         widgets::setting_row(

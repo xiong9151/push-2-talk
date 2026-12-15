@@ -32,9 +32,23 @@ pub fn run_app(
     start_minimized: bool,
     startup_error: Option<String>,
 ) -> eframe::Result {
+    // Cap the initial window to the primary monitor's work area so small / scaled
+    // displays don't clip the bottom of the sidebar or the preferences page.
+    let mut initial_size = [1200.0f32, 800.0f32];
+    if let Some(area) = system::primary_monitor_work_area() {
+        let scale = if area.scale_factor > 0.0 {
+            area.scale_factor
+        } else {
+            1.0
+        };
+        let logical_w = area.width as f32 / scale;
+        let logical_h = area.height as f32 / scale;
+        initial_size[0] = initial_size[0].min((logical_w - 24.0).max(800.0));
+        initial_size[1] = initial_size[1].min((logical_h - 24.0).max(600.0));
+    }
     let mut viewport = ViewportBuilder::default()
         .with_title("PushToTalk")
-        .with_inner_size([1200.0, 800.0])
+        .with_inner_size(initial_size)
         .with_min_inner_size([800.0, 600.0])
         .with_app_id("com.pushtotalk.desktop")
         // 根窗口也声明透明：eframe/glow 会用根窗口的 transparent 设置创建 ALPHA GL 配置；
