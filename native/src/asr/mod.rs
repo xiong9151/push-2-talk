@@ -1,3 +1,4 @@
+pub mod bailian_mcp;
 pub mod custom;
 pub mod doubao_ime;
 pub mod http;

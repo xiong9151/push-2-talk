@@ -345,6 +345,8 @@ impl Default for CustomAsrAuthType {
 pub enum CustomAsrMode {
     Http,
     Realtime,
+    /// 阿里云百炼自研 AIGC MCP（SpeechGenerateText / bailian_speech_to_text）
+    BailianMcp,
 }
 
 /// 自定义 ASR 提供商配置

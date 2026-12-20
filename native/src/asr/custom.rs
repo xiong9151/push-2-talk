@@ -21,7 +21,7 @@ use tokio_tungstenite::{
 };
 use tokio::time::timeout;
 
-use crate::config::{CustomAsrAuthType, CustomAsrProvider};
+use crate::config::{CustomAsrAuthType, CustomAsrMode, CustomAsrProvider};
 
 const REALTIME_RESULT_TIMEOUT_SECS: u64 = 15;
 
@@ -289,6 +289,13 @@ async fn transcribe_http_with_audio(
     config: &CustomAsrProvider,
     audio_data: &[u8],
 ) -> Result<String> {
+    if config
+        .modes
+        .iter()
+        .any(|m| matches!(m, CustomAsrMode::BailianMcp))
+    {
+        return crate::asr::bailian_mcp::transcribe(config, audio_data).await;
+    }
     if is_deepseek_asr_endpoint(&config.endpoint) {
         return transcribe_deepseek_asr_http(config, audio_data).await;
     }

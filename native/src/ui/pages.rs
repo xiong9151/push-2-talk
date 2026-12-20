@@ -234,6 +234,7 @@ fn mode_labels(modes: &[CustomAsrMode]) -> String {
         match m {
             CustomAsrMode::Http => parts.push("HTTP"),
             CustomAsrMode::Realtime => parts.push("实时（WebSocket）"),
+            CustomAsrMode::BailianMcp => parts.push("百炼 MCP（阿里）"),
         }
     }
     if parts.is_empty() {
@@ -913,7 +914,7 @@ pub fn show_asr(ui: &mut Ui, core: &Arc<Core>, st: &mut MainWindowState) {
         widgets::banner(
             ui,
             Tone::Info,
-            "ASR 用于语音转文字：千问 / 豆包 + 硅基备用。",
+            "ASR 用于语音转文字：支持千问 / 豆包 / 自定义 ASR（含阿里云百炼 MCP）+ 备用模型。",
             false,
         );
         ui.add_space(10.0);
@@ -1242,6 +1243,10 @@ fn custom_provider_form(
     ui.label(RichText::new("支持的传输模式").size(11.0).strong().color(MUTED_TEXT));
     let mut http = p.modes.iter().any(|m| matches!(m, CustomAsrMode::Http));
     let mut realtime = p.modes.iter().any(|m| matches!(m, CustomAsrMode::Realtime));
+    let mut bailian_mcp = p
+        .modes
+        .iter()
+        .any(|m| matches!(m, CustomAsrMode::BailianMcp));
     ui.horizontal(|ui| {
         if ui.add_enabled(enabled, egui::Checkbox::new(&mut http, "HTTP")).changed() {
             changed = true;
@@ -1252,7 +1257,22 @@ fn custom_provider_form(
         {
             changed = true;
         }
+        if ui
+            .add_enabled(enabled, egui::Checkbox::new(&mut bailian_mcp, "百炼 MCP（阿里）"))
+            .changed()
+        {
+            changed = true;
+        }
     });
+    if bailian_mcp {
+        ui.label(
+            RichText::new(
+                "百炼 MCP 仅接受公网音频 URL：识别时会临时上传音频到 filebin.net（匿名、随机路径）并在完成后立即删除。",
+            )
+            .size(10.5)
+            .color(FAINT_TEXT),
+        );
+    }
     if changed {
         let mut modes = Vec::new();
         if http {
@@ -1260,6 +1280,9 @@ fn custom_provider_form(
         }
         if realtime {
             modes.push(CustomAsrMode::Realtime);
+        }
+        if bailian_mcp {
+            modes.push(CustomAsrMode::BailianMcp);
         }
         if modes.is_empty() {
             modes.push(CustomAsrMode::Http);
@@ -1325,7 +1348,7 @@ pub fn show_custom_asr(ui: &mut Ui, core: &Arc<Core>, st: &mut MainWindowState) 
             ui.vertical(|ui| {
                 ui.label(RichText::new("自定义 ASR 提供商").size(15.0).strong().color(INK));
                 ui.label(
-                    RichText::new("配置兼容 OpenAI 格式的自定义语音识别服务")
+                    RichText::new("配置 OpenAI 兼容接口、DeepSeek 或阿里云百炼 MCP 等自定义语音识别服务")
                         .size(11.5)
                         .color(FAINT_TEXT),
                 );
@@ -1340,7 +1363,7 @@ pub fn show_custom_asr(ui: &mut Ui, core: &Arc<Core>, st: &mut MainWindowState) 
         widgets::banner(
             ui,
             Tone::Info,
-            "自定义 ASR 使用 OpenAI Chat Completions 兼容的音频输入格式，可配置多个提供商并用于主模型或备用模型。",
+            "支持 OpenAI Chat Completions 音频输入、DeepSeek 官方 ASR、阿里云百炼 MCP（SpeechGenerateText）等协议，可配置多个提供商并用于主模型或备用模型。",
             false,
         );
     });
