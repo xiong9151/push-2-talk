@@ -430,6 +430,30 @@ struct UploadedAudio {
     public_url: String,
 }
 
+/// 识别结束后在后台删除百炼临时文件；即使识别任务被取消，Drop 也会触发清理。
+struct TempUploadedFile {
+    client: reqwest::Client,
+    files_url: String,
+    api_key: String,
+    file_id: String,
+}
+
+impl Drop for TempUploadedFile {
+    fn drop(&mut self) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let client = self.client.clone();
+            let files_url = self.files_url.clone();
+            let api_key = self.api_key.clone();
+            let file_id = self.file_id.clone();
+            handle.spawn(async move {
+                delete_dashscope_file(&client, &files_url, &api_key, &file_id).await;
+            });
+        } else {
+            tracing::warn!("无 Tokio 运行上下文，跳过删除百炼临时文件: {}", self.file_id);
+        }
+    }
+}
+
 struct PreparedAudio {
     bytes: Vec<u8>,
     file_name: &'static str,
@@ -730,16 +754,35 @@ pub async fn transcribe(config: &CustomAsrProvider, audio_data: &[u8]) -> Result
     }
 
     let files_url = files_api_url(config.endpoint.trim())?;
-
-    // 先建立 MCP 会话（同时也是鉴权检查）；失败时不会把音频上传到任何地方。
-    let mut session = McpSession::connect(config.endpoint.trim(), api_key).await?;
-
     let prepared = prepare_audio_for_upload(audio_data)?;
-    let uploaded =
-        upload_audio_to_dashscope(&session.client, &files_url, api_key, &prepared).await?;
-    let result = session.call_speech_to_text(&uploaded.public_url).await;
-    delete_dashscope_file(&session.client, &files_url, api_key, &uploaded.file_id).await;
-    result
+
+    // MCP 初始化与音频上传互不依赖，并行执行以隐藏握手耗时。
+    let upload_client = http_client(90);
+    let connect_fut = McpSession::connect(config.endpoint.trim(), api_key);
+    let upload_fut =
+        upload_audio_to_dashscope(&upload_client, &files_url, api_key, &prepared);
+    let (connect_res, upload_res) = tokio::join!(connect_fut, upload_fut);
+
+    let mut session = match connect_res {
+        Ok(session) => session,
+        Err(e) => {
+            // 握手失败但音频已上传时，立即清理，避免留下临时文件。
+            if let Ok(uploaded) = upload_res {
+                delete_dashscope_file(&upload_client, &files_url, api_key, &uploaded.file_id)
+                    .await;
+            }
+            return Err(e);
+        }
+    };
+    let uploaded = upload_res?;
+    let _cleanup = TempUploadedFile {
+        client: upload_client,
+        files_url,
+        api_key: api_key.to_string(),
+        file_id: uploaded.file_id,
+    };
+
+    session.call_speech_to_text(&uploaded.public_url).await
 }
 
 #[cfg(test)]
