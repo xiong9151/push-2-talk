@@ -51,7 +51,9 @@ const RED_LIGHT: Color32 = Color32::from_rgb(0xDC, 0x26, 0x26);
 const RED_DARK: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
 
 const SILENCE_THRESHOLD: f32 = 0.005;
-const TRANSCRIBING_TIMEOUT: Duration = Duration::from_secs(15);
+// 百炼 MCP 需要临时上传音频并由远端拉取识别，实测通常 30–60 秒（极端情况接近 HTTP 超时上限）。
+// 超时只负责在异常卡死时收起浮窗，不能早于后端上传 + MCP 请求的最长耗时。
+const TRANSCRIBING_TIMEOUT: Duration = Duration::from_secs(180);
 
 fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)

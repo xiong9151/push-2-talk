@@ -1267,7 +1267,7 @@ fn custom_provider_form(
     if bailian_mcp {
         ui.label(
             RichText::new(
-                "百炼 MCP 仅接受公网音频 URL：识别时会临时上传音频到 filebin.net（匿名、随机路径）并在完成后立即删除。",
+                "百炼 MCP 仅接受公网音频 URL：识别时会临时上传音频到 filebin.net（匿名、随机路径）并在完成后立即删除；整段识别通常需要 30–60 秒，期间请保持等待。",
             )
             .size(10.5)
             .color(FAINT_TEXT),
