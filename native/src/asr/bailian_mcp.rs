@@ -6,15 +6,14 @@
 //! initialize -> notifications/initialized -> tools/call。
 //!
 //! 该 MCP 工具只接受公网 http(s) 音频 URL，因此识别前会把本地 WAV 压缩为 Ogg Opus
-//! （无 Opus 特性时回退原始 WAV）并临时上传到 filebin.net（随机路径、完成后立即删除），
-//! 再把重定向后的签名 URL 交给 MCP。
+//! （无 Opus 特性时回退原始 WAV），用同一个百炼 API Key 上传到 DashScope Files 接口取得
+//! 临时签名 URL 交给 MCP，识别完成后立即删除该文件；不再依赖第三方匿名文件托管。
 
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
 use futures_util::StreamExt;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, LOCATION};
-use reqwest::redirect::Policy;
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::Response;
 use serde_json::{json, Value};
 
@@ -22,9 +21,8 @@ use crate::config::CustomAsrProvider;
 
 const MCP_TOOL_NAME: &str = "bailian_speech_to_text";
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
-const FILEBIN_BASE: &str = "https://filebin.net";
-// filebin 对非 curl 的 User-Agent 返回带防机器人校验的 HTML 页面，只有 curl UA 会直接 302 到签名直链。
-const FILEBIN_USER_AGENT: &str = "curl/8.5.0";
+const DASHSCOPE_FILES_PATH: &str = "/api/v1/files";
+const DASHSCOPE_PURPOSE: &str = "file-extract";
 const MAX_RESPONSE_PREVIEW: usize = 300;
 
 fn preview(text: &str) -> String {
@@ -424,11 +422,11 @@ fn extract_transcript_from_payload(payload: &Value) -> Result<String> {
 }
 
 // ============================================================================
-// 临时公网音频托管（filebin.net）
+// 临时音频托管（DashScope Files API，同一百炼 API Key）
 // ============================================================================
 
 struct UploadedAudio {
-    bin_id: String,
+    file_id: String,
     public_url: String,
 }
 
@@ -440,6 +438,46 @@ struct PreparedAudio {
 
 fn truncate_for_log(s: &str) -> String {
     preview(s)
+}
+
+/// 从 MCP 端点推导同源的 Files API 地址（如 https://dashscope.aliyuncs.com/api/v1/files）。
+fn files_api_url(mcp_endpoint: &str) -> Result<String> {
+    let mut url = reqwest::Url::parse(mcp_endpoint.trim())
+        .map_err(|e| anyhow!("百炼 MCP 端点 URL 无效: {}", e))?;
+    url.set_path(DASHSCOPE_FILES_PATH);
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url.to_string())
+}
+
+fn extract_uploaded_file_id(body: &str) -> Result<String> {
+    let value: Value = serde_json::from_str(body)
+        .map_err(|e| anyhow!("解析百炼文件上传响应失败: {}", e))?;
+    if let Some(file_id) = value
+        .pointer("/data/uploaded_files/0/file_id")
+        .and_then(|v| v.as_str())
+    {
+        return Ok(file_id.to_string());
+    }
+    if let Some(failed) = value.get("data").and_then(|d| d.get("failed_uploads")).and_then(|v| v.as_array()) {
+        if !failed.is_empty() {
+            bail!("百炼文件上传失败: {}", preview(&failed[0].to_string()));
+        }
+    }
+    bail!("百炼文件上传响应缺少 file_id: {}", preview(body))
+}
+
+fn extract_file_public_url(body: &str) -> Result<String> {
+    let value: Value = serde_json::from_str(body)
+        .map_err(|e| anyhow!("解析百炼文件信息响应失败: {}", e))?;
+    let url = value
+        .pointer("/data/url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("百炼文件信息缺少 url: {}", preview(body)))?;
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        bail!("百炼返回的文件地址不是 HTTP(S): {}", preview(url));
+    }
+    Ok(url.to_string())
 }
 
 /// 上传前把音频压成 Ogg Opus（24 kbps 单声道）：
@@ -579,71 +617,86 @@ fn encode_ogg_opus(audio_data: &[u8]) -> Result<Vec<u8>> {
     Ok(writer.into_inner())
 }
 
-async fn upload_audio_to_filebin(audio: &PreparedAudio) -> Result<UploadedAudio> {
-    // 独立的上传客户端：GET 不跟随重定向，方便拿到 filebin 302 后的签名直链。
-    let client = reqwest::Client::builder()
-        .user_agent(FILEBIN_USER_AGENT)
-        .timeout(Duration::from_secs(120))
-        .connect_timeout(Duration::from_secs(10))
-        .redirect(Policy::none())
-        .build()
-        .map_err(|e| anyhow!("创建上传客户端失败: {}", e))?;
-
-    let bin_id = format!("ptt-{}", uuid::Uuid::new_v4().simple());
-    let file_name = audio.file_name;
-    let filebin_url = format!("{}/{}/{}", FILEBIN_BASE, bin_id, file_name);
-
-    let put_resp = client
-        .put(&filebin_url)
-        .header("filename", file_name)
-        .header(CONTENT_TYPE, audio.content_type)
-        .body(audio.bytes.clone())
+async fn upload_audio_to_dashscope(
+    client: &reqwest::Client,
+    files_url: &str,
+    api_key: &str,
+    audio: &PreparedAudio,
+) -> Result<UploadedAudio> {
+    let part = reqwest::multipart::Part::bytes(audio.bytes.clone())
+        .file_name(audio.file_name.to_string())
+        .mime_str(audio.content_type)
+        .map_err(|e| anyhow!("构造音频上传失败: {}", e))?;
+    let form = reqwest::multipart::Form::new()
+        .text("purpose", DASHSCOPE_PURPOSE)
+        .part("file", part);
+    let resp = client
+        .post(files_url)
+        .header(AUTHORIZATION, format!("Bearer {}", api_key))
+        .header("X-DashScope-OssResourceResolve", "enable")
+        .multipart(form)
         .send()
         .await
-        .map_err(|e| anyhow!("上传音频到临时存储失败: {}", e))?;
-    let status = put_resp.status();
-    let put_body = put_resp.text().await.unwrap_or_default();
+        .map_err(|e| anyhow!("上传音频到百炼文件接口失败: {}", e))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         bail!(
-            "上传音频到临时存储失败 (HTTP {}): {}",
+            "上传音频到百炼文件接口失败 (HTTP {}): {}",
             status.as_u16(),
-            truncate_for_log(&put_body)
+            truncate_for_log(&body)
         );
     }
+    let file_id = extract_uploaded_file_id(&body)?;
 
-    // filebin 的 GET 会 302 到有效期 15 分钟的签名直链；解析后直接把签名链接交给 MCP。
-    let public_url = match client.get(&filebin_url).send().await {
-        Ok(resp) if resp.status().is_redirection() => resp
-            .headers()
-            .get(LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string)
-            .unwrap_or_else(|| filebin_url.clone()),
-        Ok(resp) => {
-            tracing::warn!("临时音频直链解析未返回重定向 (HTTP {})，尝试直接使用 filebin 地址", resp.status());
-            filebin_url
-        }
+    // 查询文件信息拿到带签名的临时公网 URL，交给 MCP 拉取。
+    let meta_url = format!("{}/{}", files_url.trim_end_matches('/'), file_id);
+    let meta_resp = client
+        .get(&meta_url)
+        .header(AUTHORIZATION, format!("Bearer {}", api_key))
+        .header("X-DashScope-OssResourceResolve", "enable")
+        .send()
+        .await
+        .map_err(|e| anyhow!("查询百炼文件地址失败: {}", e))?;
+    let status = meta_resp.status();
+    let body = meta_resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        // 查询失败时尽量清理已上传文件。
+        delete_dashscope_file(client, files_url, api_key, &file_id).await;
+        bail!(
+            "查询百炼文件地址失败 (HTTP {}): {}",
+            status.as_u16(),
+            truncate_for_log(&body)
+        );
+    }
+    let public_url = match extract_file_public_url(&body) {
+        Ok(url) => url,
         Err(e) => {
-            tracing::warn!("解析临时音频公网直链失败, 使用 filebin 地址: {}", e);
-            filebin_url
+            delete_dashscope_file(client, files_url, api_key, &file_id).await;
+            return Err(e);
         }
     };
 
     Ok(UploadedAudio {
-        bin_id,
+        file_id,
         public_url,
     })
 }
 
-async fn delete_filebin_bin(bin_id: &str) {
-    let url = format!("{}/{}", FILEBIN_BASE, bin_id);
+async fn delete_dashscope_file(
+    client: &reqwest::Client,
+    files_url: &str,
+    api_key: &str,
+    file_id: &str,
+) {
+    let url = format!("{}/{}", files_url.trim_end_matches('/'), file_id);
     let result = tokio::time::timeout(Duration::from_secs(8), async {
-        let client = reqwest::Client::builder()
-            .user_agent(FILEBIN_USER_AGENT)
-            .timeout(Duration::from_secs(8))
-            .connect_timeout(Duration::from_secs(5))
-            .build()?;
-        let resp = client.delete(&url).send().await?;
+        let resp = client
+            .delete(&url)
+            .header(AUTHORIZATION, format!("Bearer {}", api_key))
+            .header("X-DashScope-OssResourceResolve", "enable")
+            .send()
+            .await?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
@@ -653,9 +706,9 @@ async fn delete_filebin_bin(bin_id: &str) {
     })
     .await;
     match result {
-        Ok(Ok(())) => tracing::info!("已删除临时音频上传: {}", bin_id),
-        Ok(Err(e)) => tracing::warn!("删除临时音频上传失败 ({}): {}", bin_id, e),
-        Err(_) => tracing::warn!("删除临时音频上传超时: {}", bin_id),
+        Ok(Ok(())) => tracing::info!("已删除百炼临时音频文件: {}", file_id),
+        Ok(Err(e)) => tracing::warn!("删除百炼临时音频文件失败 ({}): {}", file_id, e),
+        Err(_) => tracing::warn!("删除百炼临时音频文件超时: {}", file_id),
     }
 }
 
@@ -676,13 +729,16 @@ pub async fn transcribe(config: &CustomAsrProvider, audio_data: &[u8]) -> Result
         bail!("没有录制到音频数据");
     }
 
+    let files_url = files_api_url(config.endpoint.trim())?;
+
     // 先建立 MCP 会话（同时也是鉴权检查）；失败时不会把音频上传到任何地方。
     let mut session = McpSession::connect(config.endpoint.trim(), api_key).await?;
 
     let prepared = prepare_audio_for_upload(audio_data)?;
-    let uploaded = upload_audio_to_filebin(&prepared).await?;
+    let uploaded =
+        upload_audio_to_dashscope(&session.client, &files_url, api_key, &prepared).await?;
     let result = session.call_speech_to_text(&uploaded.public_url).await;
-    delete_filebin_bin(&uploaded.bin_id).await;
+    delete_dashscope_file(&session.client, &files_url, api_key, &uploaded.file_id).await;
     result
 }
 
@@ -744,6 +800,20 @@ mod tests {
         let result = tool_result("audio fetch failed", true);
         let err = extract_transcript_from_tool_result(&result).unwrap_err().to_string();
         assert!(err.contains("audio fetch failed"));
+    }
+
+    #[test]
+    fn parses_dashscope_upload_and_file_url() {
+        let upload = r#"{"data":{"uploaded_files":[{"name":"speech.opus","file_id":"fid-1"}],"failed_uploads":[]}}"#;
+        assert_eq!(extract_uploaded_file_id(upload).unwrap(), "fid-1");
+        let meta = r#"{"data":{"file_id":"fid-1","url":"https://example.oss/x?Expires=1"}}"#;
+        assert_eq!(extract_file_public_url(meta).unwrap(), "https://example.oss/x?Expires=1");
+    }
+
+    #[test]
+    fn derives_files_api_url_from_mcp_endpoint() {
+        let url = files_api_url("https://dashscope.aliyuncs.com/api/v1/mcps/SpeechGenerateText/mcp").unwrap();
+        assert_eq!(url, "https://dashscope.aliyuncs.com/api/v1/files");
     }
 
     #[cfg(feature = "doubao-ime")]
