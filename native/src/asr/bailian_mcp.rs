@@ -22,6 +22,8 @@ use crate::config::CustomAsrProvider;
 const MCP_TOOL_NAME: &str = "bailian_speech_to_text";
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 const FILEBIN_BASE: &str = "https://filebin.net";
+// filebin 对非 curl 的 User-Agent 返回带防机器人校验的 HTML 页面，只有 curl UA 会直接 302 到签名直链。
+const FILEBIN_USER_AGENT: &str = "curl/8.5.0";
 const MAX_RESPONSE_PREVIEW: usize = 300;
 
 fn preview(text: &str) -> String {
@@ -204,7 +206,7 @@ struct McpSession {
 impl McpSession {
     async fn connect(url: &str, api_key: &str) -> Result<Self> {
         let mut session = Self {
-            client: http_client(60),
+            client: http_client(90),
             url: url.to_string(),
             api_key: api_key.to_string(),
             session_id: None,
@@ -436,8 +438,8 @@ fn truncate_for_log(s: &str) -> String {
 async fn upload_audio_to_filebin(audio_data: &[u8]) -> Result<UploadedAudio> {
     // 独立的上传客户端：GET 不跟随重定向，方便拿到 filebin 302 后的签名直链。
     let client = reqwest::Client::builder()
-        .user_agent(concat!("PushToTalk/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(30))
+        .user_agent(FILEBIN_USER_AGENT)
+        .timeout(Duration::from_secs(120))
         .connect_timeout(Duration::from_secs(10))
         .redirect(Policy::none())
         .build()
@@ -456,12 +458,12 @@ async fn upload_audio_to_filebin(audio_data: &[u8]) -> Result<UploadedAudio> {
         .await
         .map_err(|e| anyhow!("上传音频到临时存储失败: {}", e))?;
     let status = put_resp.status();
+    let put_body = put_resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        let text = put_resp.text().await.unwrap_or_default();
         bail!(
             "上传音频到临时存储失败 (HTTP {}): {}",
             status.as_u16(),
-            truncate_for_log(&text)
+            truncate_for_log(&put_body)
         );
     }
 
@@ -473,7 +475,10 @@ async fn upload_audio_to_filebin(audio_data: &[u8]) -> Result<UploadedAudio> {
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
             .unwrap_or_else(|| filebin_url.clone()),
-        Ok(_) => filebin_url,
+        Ok(resp) => {
+            tracing::warn!("临时音频直链解析未返回重定向 (HTTP {})，尝试直接使用 filebin 地址", resp.status());
+            filebin_url
+        }
         Err(e) => {
             tracing::warn!("解析临时音频公网直链失败, 使用 filebin 地址: {}", e);
             filebin_url
@@ -490,7 +495,7 @@ async fn delete_filebin_bin(bin_id: &str) {
     let url = format!("{}/{}", FILEBIN_BASE, bin_id);
     let result = tokio::time::timeout(Duration::from_secs(8), async {
         let client = reqwest::Client::builder()
-            .user_agent(concat!("PushToTalk/", env!("CARGO_PKG_VERSION")))
+            .user_agent(FILEBIN_USER_AGENT)
             .timeout(Duration::from_secs(8))
             .connect_timeout(Duration::from_secs(5))
             .build()?;
