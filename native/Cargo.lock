@@ -3709,6 +3709,7 @@ dependencies = [
  "lazy_static",
  "md5",
  "minisign-verify",
+ "ogg",
  "opus",
  "pinyin",
  "reqwest",

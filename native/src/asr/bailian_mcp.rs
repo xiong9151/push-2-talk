@@ -5,8 +5,9 @@
 //! 的 `bailian_speech_to_text` 工具，不经过大模型：
 //! initialize -> notifications/initialized -> tools/call。
 //!
-//! 该 MCP 工具只接受公网 http(s) 音频 URL，因此识别前会把本地 WAV 临时上传到
-//! filebin.net（随机路径、完成后立即删除），再把重定向后的签名 URL 交给 MCP。
+//! 该 MCP 工具只接受公网 http(s) 音频 URL，因此识别前会把本地 WAV 压缩为 Ogg Opus
+//! （无 Opus 特性时回退原始 WAV）并临时上传到 filebin.net（随机路径、完成后立即删除），
+//! 再把重定向后的签名 URL 交给 MCP。
 
 use std::time::Duration;
 
@@ -431,11 +432,154 @@ struct UploadedAudio {
     public_url: String,
 }
 
+struct PreparedAudio {
+    bytes: Vec<u8>,
+    file_name: &'static str,
+    content_type: &'static str,
+}
+
 fn truncate_for_log(s: &str) -> String {
     preview(s)
 }
 
-async fn upload_audio_to_filebin(audio_data: &[u8]) -> Result<UploadedAudio> {
+/// 上传前把音频压成 Ogg Opus（24 kbps 单声道）：
+/// 百炼 MCP 拉取音频的耗时几乎与文件大小成正比，13 秒 16 kHz WAV 约 420 KB 会被压到约 35 KB，
+/// 实测 `tools/call` 从 28 秒降到 4 秒左右，识别结果一致。
+fn prepare_audio_for_upload(audio_data: &[u8]) -> Result<PreparedAudio> {
+    #[cfg(feature = "doubao-ime")]
+    match encode_ogg_opus(audio_data) {
+        Ok(bytes) => {
+            return Ok(PreparedAudio {
+                bytes,
+                file_name: "speech.opus",
+                content_type: "audio/ogg",
+            });
+        }
+        Err(e) => {
+            tracing::warn!("百炼 MCP: Ogg Opus 压缩失败 ({}), 回退上传原始 WAV", e);
+        }
+    }
+    Ok(PreparedAudio {
+        bytes: audio_data.to_vec(),
+        file_name: "speech.wav",
+        content_type: "audio/wav",
+    })
+}
+
+#[cfg(feature = "doubao-ime")]
+fn encode_ogg_opus(audio_data: &[u8]) -> Result<Vec<u8>> {
+    const TARGET_RATE: u32 = 16_000;
+    const FRAME_SAMPLES: usize = 320; // 20 ms @ 16 kHz
+    const GRANULE_PER_FRAME: u64 = 960; // Ogg Opus granule 固定按 48 kHz 计数
+    const PACKETS_PER_PAGE: usize = 25;
+
+    let mut reader = hound::WavReader::new(std::io::Cursor::new(audio_data))?;
+    let spec = reader.spec();
+    let channels = spec.channels.max(1) as usize;
+    let samples: Vec<i16> = match spec.sample_format {
+        hound::SampleFormat::Int => match spec.bits_per_sample {
+            16 => reader.samples::<i16>().collect::<std::result::Result<Vec<_>, _>>()?,
+            24 | 32 => reader
+                .samples::<i32>()
+                .map(|s| s.map(|v| (v >> (spec.bits_per_sample - 16)) as i16))
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            other => bail!("不支持的 WAV 位深: {} bit", other),
+        },
+        hound::SampleFormat::Float => reader
+            .samples::<f32>()
+            .map(|s| s.map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16))
+            .collect::<std::result::Result<Vec<_>, _>>()?,
+    };
+
+    let mono: Vec<i16> = if channels == 1 {
+        samples
+    } else {
+        samples
+            .chunks(channels)
+            .map(|frame| {
+                let sum: i32 = frame.iter().map(|&v| v as i32).sum();
+                (sum / channels as i32) as i16
+            })
+            .collect()
+    };
+    let pcm = crate::asr::custom::resample_i16_linear(&mono, spec.sample_rate, TARGET_RATE);
+    if pcm.is_empty() {
+        bail!("音频数据为空");
+    }
+
+    let mut encoder = opus::Encoder::new(
+        TARGET_RATE,
+        opus::Channels::Mono,
+        opus::Application::Voip,
+    )
+    .map_err(|e| anyhow!("Opus 编码器初始化失败: {}", e))?;
+    let _ = encoder.set_bitrate(opus::Bitrate::Bits(24_000));
+
+    let mut packets: Vec<Vec<u8>> = Vec::new();
+    let mut out_buf = vec![0u8; 4000];
+    for chunk in pcm.chunks(FRAME_SAMPLES) {
+        let mut frame = [0i16; FRAME_SAMPLES];
+        frame[..chunk.len()].copy_from_slice(chunk);
+        let n = encoder
+            .encode(&frame, &mut out_buf)
+            .map_err(|e| anyhow!("Opus 编码失败: {}", e))?;
+        if n == 0 {
+            bail!("Opus 编码返回空数据");
+        }
+        packets.push(out_buf[..n].to_vec());
+    }
+    if packets.is_empty() {
+        bail!("音频数据为空");
+    }
+
+    // OpusHead：版本 1、单声道、无 pre-skip、输入采样率 16 kHz、无增益、映射族 0
+    let mut head = Vec::with_capacity(19);
+    head.extend_from_slice(b"OpusHead");
+    head.push(1);
+    head.push(1);
+    head.extend_from_slice(&0u16.to_le_bytes());
+    head.extend_from_slice(&TARGET_RATE.to_le_bytes());
+    head.extend_from_slice(&0i16.to_le_bytes());
+    head.push(0);
+
+    let vendor = b"PushToTalk";
+    let mut tags = Vec::new();
+    tags.extend_from_slice(b"OpusTags");
+    tags.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
+    tags.extend_from_slice(vendor);
+    tags.extend_from_slice(&0u32.to_le_bytes());
+
+    let serial = uuid::Uuid::new_v4().as_u64_pair().0 as u32;
+    let mut writer = ogg::writing::PacketWriter::new(Vec::new());
+    writer.write_packet(
+        head.into_boxed_slice(),
+        serial,
+        ogg::writing::PacketWriteEndInfo::EndPage,
+        0,
+    )?;
+    writer.write_packet(
+        tags.into_boxed_slice(),
+        serial,
+        ogg::writing::PacketWriteEndInfo::EndPage,
+        0,
+    )?;
+    let total_packets = packets.len();
+    let mut granule: u64 = 0;
+    for (idx, packet) in packets.into_iter().enumerate() {
+        granule += GRANULE_PER_FRAME;
+        let end_info = if idx + 1 == total_packets {
+            ogg::writing::PacketWriteEndInfo::EndStream
+        } else if (idx + 1) % PACKETS_PER_PAGE == 0 {
+            ogg::writing::PacketWriteEndInfo::EndPage
+        } else {
+            ogg::writing::PacketWriteEndInfo::NormalPacket
+        };
+        writer.write_packet(packet.into_boxed_slice(), serial, end_info, granule)?;
+    }
+    Ok(writer.into_inner())
+}
+
+async fn upload_audio_to_filebin(audio: &PreparedAudio) -> Result<UploadedAudio> {
     // 独立的上传客户端：GET 不跟随重定向，方便拿到 filebin 302 后的签名直链。
     let client = reqwest::Client::builder()
         .user_agent(FILEBIN_USER_AGENT)
@@ -446,14 +590,14 @@ async fn upload_audio_to_filebin(audio_data: &[u8]) -> Result<UploadedAudio> {
         .map_err(|e| anyhow!("创建上传客户端失败: {}", e))?;
 
     let bin_id = format!("ptt-{}", uuid::Uuid::new_v4().simple());
-    let file_name = "speech.wav";
+    let file_name = audio.file_name;
     let filebin_url = format!("{}/{}/{}", FILEBIN_BASE, bin_id, file_name);
 
     let put_resp = client
         .put(&filebin_url)
         .header("filename", file_name)
-        .header(CONTENT_TYPE, "audio/wav")
-        .body(audio_data.to_vec())
+        .header(CONTENT_TYPE, audio.content_type)
+        .body(audio.bytes.clone())
         .send()
         .await
         .map_err(|e| anyhow!("上传音频到临时存储失败: {}", e))?;
@@ -535,7 +679,8 @@ pub async fn transcribe(config: &CustomAsrProvider, audio_data: &[u8]) -> Result
     // 先建立 MCP 会话（同时也是鉴权检查）；失败时不会把音频上传到任何地方。
     let mut session = McpSession::connect(config.endpoint.trim(), api_key).await?;
 
-    let uploaded = upload_audio_to_filebin(audio_data).await?;
+    let prepared = prepare_audio_for_upload(audio_data)?;
+    let uploaded = upload_audio_to_filebin(&prepared).await?;
     let result = session.call_speech_to_text(&uploaded.public_url).await;
     delete_filebin_bin(&uploaded.bin_id).await;
     result
@@ -599,5 +744,16 @@ mod tests {
         let result = tool_result("audio fetch failed", true);
         let err = extract_transcript_from_tool_result(&result).unwrap_err().to_string();
         assert!(err.contains("audio fetch failed"));
+    }
+
+    #[cfg(feature = "doubao-ime")]
+    #[test]
+    fn encodes_wav_to_compact_ogg_opus() {
+        let wav = include_bytes!("../../resources/test_asr.wav");
+        let opus = encode_ogg_opus(wav).unwrap();
+        assert!(opus.starts_with(b"OggS"));
+        assert!(opus.windows(8).any(|w| w == b"OpusHead"));
+        assert!(opus.len() < 80_000, "opus too large: {}", opus.len());
+        assert!(opus.len() < wav.len() / 5);
     }
 }
